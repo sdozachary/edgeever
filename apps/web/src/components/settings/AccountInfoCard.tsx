@@ -6,7 +6,6 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { getConfiguredDesktopApiBaseUrl } from "@/lib/api";
 import { resolveAvatarInitials, resolveSafeAvatarUrl } from "@/lib/avatar";
-import { markCloudBillingReturnPending } from "@/lib/cloud-entitlement-sync";
 import {
   computeTrialDaysRemaining,
   getCloudTierBadgeClassName,
@@ -22,33 +21,9 @@ import {
   SETTINGS_STATUS_BADGE_CLASSNAME,
 } from "./settings-ui";
 
-const formatStorageBytes = (bytes: number): string => {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  let value = bytes;
-  let idx = 0;
-  while (value >= 1024 && idx < units.length - 1) {
-    value /= 1024;
-    idx += 1;
-  }
-  const decimals = idx >= 3 ? 2 : idx >= 2 ? 1 : 0;
-  return `${value.toFixed(decimals)} ${units[idx]}`;
-};
-
-export const AccountInfoCard = ({
-  user,
-  cloud = null,
-  storageQuotaBytes = null,
-  storageUsedBytes = null,
-  readOnly = false,
-  isLoggingOut,
-  onLogout,
-}: {
+export const AccountInfoCard = ({ user, cloud = null, isLoggingOut, onLogout }: {
   user: AuthUser | null;
   cloud?: CloudInstanceInfo | null;
-  storageQuotaBytes?: number | null;
-  storageUsedBytes?: number | null;
-  readOnly?: boolean;
   isLoggingOut: boolean;
   onLogout: () => void;
 }) => {
@@ -82,7 +57,7 @@ export const AccountInfoCard = ({
     : t("accountInfo.cloudBilling");
   const isUpgradeCta = cloudTier === "trial" || cloudTier === "free";
   const trialDaysRemaining = cloudTier === "trial" ? computeTrialDaysRemaining(cloud?.trialEndsAt) : null;
-  const showInstanceUrl = Boolean(instanceUrl && !cloud);
+  const showInstanceUrl = Boolean(instanceUrl && (!cloud || desktopClient));
   const accountHandle = user?.username.includes("@") ? user.username : `@${user?.username ?? ""}`;
 
   if (!user) return null;
@@ -176,7 +151,6 @@ export const AccountInfoCard = ({
                 href={billingLink.href}
                 target={billingLink.openInNewTab ? "_blank" : undefined}
                 rel={billingLink.openInNewTab ? "noopener noreferrer" : undefined}
-                onClick={() => markCloudBillingReturnPending()}
                 className={cn(
                   "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md px-3 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/20 focus-visible:ring-offset-2",
                   isUpgradeCta
@@ -193,53 +167,6 @@ export const AccountInfoCard = ({
                 ) : null}
               </a>
             ) : null}
-          </div>
-        ) : null}
-
-        {storageQuotaBytes && storageQuotaBytes > 0 ? (() => {
-          const used = Math.max(0, storageUsedBytes ?? 0);
-          const pct = Math.min(100, Math.round((used / storageQuotaBytes) * 100));
-          const isFull = used >= storageQuotaBytes;
-          const isNearFull = !isFull && pct >= 85;
-          return (
-            <div className="space-y-1.5 border-t border-slate-100 px-4 py-3 dark:border-slate-800">
-              <div className="flex items-center justify-between gap-2 text-xs">
-                <span className="font-medium text-slate-700 dark:text-slate-200">
-                  {t("accountInfo.storageUsage")}
-                </span>
-                <span className="font-mono text-slate-500 dark:text-slate-400">
-                  {formatStorageBytes(used)} / {formatStorageBytes(storageQuotaBytes)} ({pct}%)
-                </span>
-              </div>
-              <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
-                <div
-                  className={cn(
-                    "h-full rounded-full transition-all",
-                    isFull
-                      ? "bg-rose-600 dark:bg-rose-500"
-                      : isNearFull
-                        ? "bg-amber-500 dark:bg-amber-400"
-                        : "bg-[#2a3037] dark:bg-slate-300",
-                  )}
-                  style={{ width: `${pct}%` }}
-                />
-              </div>
-              {isFull ? (
-                <p className="text-xs text-rose-600 dark:text-rose-400" role="status">
-                  {t("accountInfo.storageQuotaExceeded")}
-                </p>
-              ) : isNearFull ? (
-                <p className="text-xs text-amber-700 dark:text-amber-300" role="status">
-                  {t("accountInfo.storageQuotaNearLimit")}
-                </p>
-              ) : null}
-            </div>
-          );
-        })() : null}
-
-        {readOnly ? (
-          <div className="border-t border-slate-100 bg-slate-50/70 px-4 py-2.5 text-xs leading-5 text-slate-600 dark:border-slate-800 dark:bg-slate-800/40 dark:text-slate-300" role="status">
-            {t("accountInfo.instanceReadOnlyNotice")}
           </div>
         ) : null}
 

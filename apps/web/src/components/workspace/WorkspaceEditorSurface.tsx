@@ -1,6 +1,5 @@
 import type { Dispatch, ReactNode, SetStateAction } from "react";
-import { useQuery, type QueryClient } from "@tanstack/react-query";
-import { getWorkspaceSession } from "@/lib/api";
+import type { QueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
   markdownToDoc,
@@ -24,12 +23,10 @@ import type {
 import { prefersChineseContent } from "@/lib/bilingual-content-locale";
 import { lazyWithRetry } from "@/lib/lazy-with-retry";
 import { putLocalMemo } from "@/lib/local-mirror";
+import { updateMemoSummaryInLists } from "@/lib/memo-list-cache";
 import type { EdgeEverPluginHost } from "@/lib/plugins/plugin-host";
 import type { EdgeEverRepository } from "@/lib/repository";
-import {
-  applySavedMemoToWorkspaceCache,
-  invalidateSavedMemoWorkspaceQueries,
-} from "@/lib/workspace-memo-cache";
+import { cacheMemoDetail, memoToSummary } from "@/lib/workspace-memo-cache";
 import { EditorPane } from "@/lib/workspace-panes";
 import type { WorkspaceRefreshMode } from "@/lib/workspace-refresh";
 
@@ -193,15 +190,7 @@ export const WorkspaceEditorSurface = ({
   onEditorMemoNotebookChanged,
 }: WorkspaceEditorSurfaceProps) => {
   const { t, i18n } = useTranslation();
-  const authSessionQuery = useQuery<{ readOnly?: boolean }>({
-    queryKey: ["auth", "session"],
-    queryFn: getWorkspaceSession,
-    enabled: false,
-  });
-  const instanceReadOnly = (authSessionQuery.data ?? queryClient.getQueryData<{ readOnly?: boolean }>(["auth", "session"]))?.readOnly === true;
-  const isReadOnlyStructuredNote = Boolean(
-    selectedMemo && (memoView === "trash" || memoView === "shared" || selectedMemo.isDeleted || instanceReadOnly),
-  );
+  const isReadOnlyStructuredNote = Boolean(selectedMemo && (memoView === "trash" || memoView === "shared" || selectedMemo.isDeleted));
 
   const beforeCompanionApply = async () => {
     const { assertCompanionChangesSynced } = await import("@/lib/companion-actions");
@@ -215,31 +204,17 @@ export const WorkspaceEditorSurface = ({
     }
   };
 
-  const syncSavedMemo = async (
-    memo: MemoDetail,
-    options?: {
-      optimisticNotebookCounts?: boolean;
-      beforeInvalidate?: () => Promise<void>;
-      extraInvalidations?: Array<Promise<unknown>>;
-    },
-  ) => {
+  const handleStructuredMemoSaved = async (memo: MemoDetail) => {
+    const movedNotebook = Boolean(selectedMemo && memo.id === selectedMemo.id && memo.notebookId !== selectedMemo.notebookId);
     await putLocalMemo(localDataScope, memo);
-    const movedNotebook = applySavedMemoToWorkspaceCache({
-      queryClient,
-      memo,
-      previousMemo: selectedMemo,
-      optimisticNotebookCounts: options?.optimisticNotebookCounts,
-      memoView,
-      onNotebookMoved: onEditorMemoNotebookChanged,
-    });
-    await options?.beforeInvalidate?.();
-    await invalidateSavedMemoWorkspaceQueries(queryClient, {
-      movedNotebook,
-      extraInvalidations: options?.extraInvalidations,
-    });
+    cacheMemoDetail(queryClient, memo, memoView);
+    updateMemoSummaryInLists(queryClient, memoToSummary(memo));
+    if (movedNotebook) onEditorMemoNotebookChanged({ id: memo.id, notebookId: memo.notebookId });
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["memos"], refetchType: "inactive" }),
+      queryClient.invalidateQueries({ queryKey: ["notebooks"], refetchType: "inactive" }),
+    ]);
   };
-
-  const handleStructuredMemoSaved = (memo: MemoDetail) => syncSavedMemo(memo);
 
   return (
     <EditorPaneErrorBoundary
@@ -391,7 +366,7 @@ export const WorkspaceEditorSurface = ({
           noteProse={noteProse}
           mobileDefaultEditMemoId={createdMemoEditId}
           isTrashView={memoView === "trash"}
-          readOnly={memoView === "shared" || instanceReadOnly}
+          readOnly={memoView === "shared"}
           sharedOwnerLabel={
             memoView === "shared" && selectedMemo && "owner" in selectedMemo
               ? ((selectedMemo as { owner: { username: string; displayName: string | null } }).owner.displayName ||
@@ -425,14 +400,16 @@ export const WorkspaceEditorSurface = ({
           imageCompressionEnabled={imageCompressionEnabled}
           selectionActionBar={memoSelectionActionBar}
           onBackToList={onBackToListFromRichEditor}
-          onSaved={(memo) =>
-            syncSavedMemo(memo, {
-              // Desktop sync may have already counted this move while its PATCH was in flight.
-              optimisticNotebookCounts: !window.edgeeverDesktop?.isAvailable,
-              beforeInvalidate: async () => {
-                if (memo.rowPage && memo.title !== selectedMemo?.title) await onRunQueuedSync();
-              },
-              extraInvalidations: search.trim()
+          onSaved={async (memo) => {
+            const movedNotebook = Boolean(selectedMemo && memo.id === selectedMemo.id && memo.notebookId !== selectedMemo.notebookId);
+            await putLocalMemo(localDataScope, memo);
+            cacheMemoDetail(queryClient, memo, memoView);
+            updateMemoSummaryInLists(queryClient, memoToSummary(memo));
+            if (movedNotebook) onEditorMemoNotebookChanged({ id: memo.id, notebookId: memo.notebookId });
+            if (memo.rowPage && memo.title !== selectedMemo?.title) await onRunQueuedSync();
+            await Promise.all([
+              queryClient.invalidateQueries({ queryKey: ["memos"], refetchType: "inactive" }),
+              ...(search.trim()
                 ? [
                     queryClient.invalidateQueries({
                       queryKey: [
@@ -449,9 +426,10 @@ export const WorkspaceEditorSurface = ({
                       refetchType: "active",
                     }),
                   ]
-                : [],
-            })
-          }
+                : []),
+              queryClient.invalidateQueries({ queryKey: ["notebooks"], refetchType: "inactive" }),
+            ]);
+          }}
           onDeleted={async (memoId) => {
             onDeleteMemo(memoId);
           }}
